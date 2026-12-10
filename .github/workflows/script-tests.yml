@@ -1,0 +1,57 @@
+# This isn't a reusable workflow but a CI action for this repo itself - testing the contained workflows & scripts.
+name: Script Tests
+permissions:
+  contents: read
+
+on:
+  push:
+
+jobs:
+  updater:
+    name: Updater @ ${{ matrix.host }}
+    runs-on: ${{ matrix.host }}-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        host:
+          - ubuntu
+          - macos
+          - windows
+    steps:
+      - run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v7
+
+      - run: Invoke-Pester
+        working-directory: updater
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  skip-ci:
+    name: Skip CI Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - run: Invoke-Pester -CI
+        working-directory: skip-ci
+        shell: pwsh
+
+  danger:
+    name: Danger JS Tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: danger
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+
+      - run: node --test
+
+      - name: Check syntax
+        run: node -c dangerfile.js
