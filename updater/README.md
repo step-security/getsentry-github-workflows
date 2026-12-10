@@ -275,11 +275,3 @@ Write-Output "Updated from $OriginalVersion to $NewVersion"
 * `originalTag`: The original tag from which the dependency was updated from.
 * `latestTag`: The latest tag to which the dependency was updated to.
 
-## Migration from v2 Reusable Workflow
-
-If you're migrating from the v2 reusable workflow, see the [changelog migration guide](../CHANGELOG.md#unreleased) for detailed examples.
-
-Key changes:
-- Add `runs-on` to specify the runner
-- Move `secrets.api-token` to `with.api-token`
-- No need for explicit `actions/checkout` step (handled internally)

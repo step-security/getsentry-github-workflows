@@ -2,7 +2,7 @@
 
 # PR Classifiers
 
-Classifies a pull request with the internal [getsentry/classifiers](https://github.com/getsentry/classifiers) action and puts the result on the pull request. Which classifiers run, and the labels they publish, are documented in that repository.
+Classifies a pull request with the getsentry/classifiers action and puts the result on the pull request. Which classifiers run, and the labels they publish, are documented in that repository.
 
 This action wraps the steps every repository used to copy: getting a token for the internal repository, checking it out at a pinned commit, running its action and uploading the result. The label is a hint for reviewers, not an approval to merge.
 
@@ -34,7 +34,7 @@ jobs:
       contents: read
       pull-requests: write
     steps:
-      - uses: step-security/getsentry-github-workflows/pr-classifiers@v1
+      - uses: step-security/getsentry-github-workflows/pr-classifiers@v3
         with:
           app-client-id: ${{ vars.CLASSIFIERS_APP_CLIENT_ID }}
           app-private-key: ${{ secrets.CLASSIFIERS_APP_KEY }}

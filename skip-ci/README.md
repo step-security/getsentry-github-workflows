@@ -21,7 +21,7 @@ jobs:
       skip: ${{ steps.skip-ci.outputs.skip }}
     steps:
       - id: skip-ci
-        uses: step-security/getsentry-github-workflows/skip-ci@v1
+        uses: step-security/getsentry-github-workflows/skip-ci@v3
         with:
           paths: |
             **/*.md

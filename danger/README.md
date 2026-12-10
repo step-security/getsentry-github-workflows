@@ -77,7 +77,7 @@ If an earlier step generates your extra dangerfile, skip the action's checkout s
 
 ```yaml
 steps:
-  - uses: actions/checkout@v4
+  - uses: actions/checkout@v7
     with:
       fetch-depth: 0
 

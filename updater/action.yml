@@ -422,7 +422,7 @@ runs:
     # First we create a PR only if it doesn't exist. We will later overwrite the content with the same action.
     - name: Create a PR
       if: ${{ ( steps.target.outputs.latestTag != steps.target.outputs.originalTag ) && ( steps.existing-pr.outputs.url == '') && ( steps.root.outputs.changed == 'false') }}
-      uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8
+      uses: step-security/create-pull-request@50c103da2b9ca12cd5bc013fc6931051a5aa872b # v8.1.1
       id: create-pr
       env:
         DEPENDENCY_PATH: ${{ inputs.path }}
@@ -524,7 +524,7 @@ runs:
     # Now make the PR in its final state. This way we only have one commit and no updates if there are no changes between runs.
     - name: Update the PR
       if: ${{ ( steps.target.outputs.latestTag != steps.target.outputs.originalTag ) && ( steps.root.outputs.changed == 'false') }}
-      uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8
+      uses: step-security/create-pull-request@50c103da2b9ca12cd5bc013fc6931051a5aa872b # v8.1.1
       id: update
       env:
         DEPENDENCY_PATH: ${{ inputs.path }}
