@@ -24,6 +24,8 @@ jobs:
           name: WORKFLOW-TEST-DEPENDENCY-DO-NOT-MERGE
           pattern: '^2\.0\.'
           pr-strategy: update
+          target-branch: release
+          changelog-entry: 'false'
           api-token: ${{ github.token }}
 
       - name: Validate PR creation outputs
@@ -42,8 +44,8 @@ jobs:
           Write-Host "PR URL: '$env:PR_URL'"
           Write-Host "PR Branch: '$env:PR_BRANCH'"
 
-          # Validate base branch is main
-          $env:BASE_BRANCH | Should -Be "main"
+          # Validate base branch is release
+          $env:BASE_BRANCH | Should -Be "release"
 
           # Validate original tag is expected test value
           $env:ORIGINAL_TAG | Should -Be "2.0.0"
@@ -52,10 +54,10 @@ jobs:
           $env:LATEST_TAG | Should -Match "^[0-9]+\.[0-9]+\.[0-9]+$"
 
           # Validate PR URL format
-          $env:PR_URL | Should -Match "^https://github\.com/getsentry/github-workflows/pull/[0-9]+$"
+          $env:PR_URL | Should -Match "^https://github\.com/step-security/getsentry-github-workflows/pull/[0-9]+$"
 
           # Validate PR branch format
-          $env:PR_BRANCH | Should -Be "deps/updater/tests/sentry-cli.properties"
+          $env:PR_BRANCH | Should -Be "release-deps/updater/tests/sentry-cli.properties"
 
           Write-Host "✅ PR creation scenario validation passed!"
 
@@ -74,6 +76,7 @@ jobs:
           pattern: '^2\.0\.'
           target-branch: test/nonbot-commits
           pr-strategy: update
+          changelog-entry: 'false'
           api-token: ${{ github.token }}
 
       - name: Validate target-branch outputs
@@ -102,7 +105,7 @@ jobs:
           $env:LATEST_TAG | Should -Match "^[0-9]+\.[0-9]+\.[0-9]+$"
 
           # Validate PR URL format
-          $env:PR_URL | Should -Match "^https://github\.com/getsentry/github-workflows/pull/[0-9]+$"
+          $env:PR_URL | Should -Match "^https://github\.com/step-security/getsentry-github-workflows/pull/[0-9]+$"
 
           # Validate PR branch format
           $env:PR_BRANCH | Should -Be "test/nonbot-commits-deps/updater/tests/sentry-cli.properties"
