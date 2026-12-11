@@ -1,0 +1,573 @@
+name: 'Dependency Updater'
+description: 'Updates dependencies to the latest published tag and creates/updates PRs'
+author: 'step-security'
+
+inputs:
+  path:
+    description: 'Dependency path in the source repository, this can be either a submodule, a .properties file, a shell script, or a CMake file with FetchContent.'
+    required: true
+  name:
+    description: 'Name used in the PR title and the changelog entry.'
+    required: true
+  pattern:
+    description: 'RegEx pattern that will be matched against available versions when picking the latest one. An optional `version` named group marks the version part of the tag, e.g. `^cli@(?<version>[0-9.]+)$`.'
+    required: false
+    default: ''
+  gh-title-pattern:
+    description: 'RegEx pattern to match against GitHub release titles. Only releases with matching titles will be considered.'
+    required: false
+    default: ''
+  changelog-entry:
+    description: 'Whether to add a changelog entry for the update.'
+    required: false
+    default: 'true'
+  changelog-section:
+    description: 'Section header to attach the changelog entry to.'
+    required: false
+    default: 'Dependencies'
+  changelog-path:
+    description: 'Path of the changelog in the dependency repository, e.g. "packages/cli/CHANGELOG.md" for a package in a monorepo. Defaults to a changelog in the repository root.'
+    required: false
+    default: ''
+  pr-strategy:
+    description: 'How to handle PRs - can be either "create" (create new PRs for each version) or "update" (keep single PR updated with latest version)'
+    required: false
+    default: 'update'
+  target-branch:
+    description: 'Branch to use as base for dependency updates. Defaults to repository default branch if not specified.'
+    required: false
+    default: ''
+  api-token:
+    description: 'Token for the repo. Can be passed in using {{ secrets.GITHUB_TOKEN }}. Not required if ssh-key is provided, but can be used together with ssh-key for GitHub API operations.'
+    required: false
+    default: ''
+  ssh-key:
+    description: 'SSH private key for repository authentication. Can be used alone or together with api-token (SSH for git, token for GitHub API).'
+    required: false
+    default: ''
+  post-update-script:
+    description: 'Optional script to run after successful dependency update. Can be a bash script (.sh) or PowerShell script (.ps1). The script will be executed in the caller-repo directory before PR creation.'
+    required: false
+    default: ''
+
+outputs:
+  prUrl:
+    description: 'The created/updated PRs url.'
+    value: ${{ steps.pr.outputs.url }}
+  baseBranch:
+    description: 'The base branch name.'
+    value: ${{ steps.root.outputs.baseBranch }}
+  prBranch:
+    description: 'The created/updated pr branch name.'
+    value: ${{ steps.root.outputs.prBranch }}
+  originalTag:
+    description: 'The original tag from which the dependency was updated from.'
+    value: ${{ steps.target.outputs.originalTag }}
+  latestTag:
+    description: 'The latest tag to which the dependency was updated to.'
+    value: ${{ steps.target.outputs.latestTag }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Subscription check
+      env:
+        REPO_PRIVATE: ${{ github.event.repository.private }}
+      run: |
+        # validate subscription status
+        UPSTREAM="getsentry/github-workflows"
+        ACTION_REPO="${GITHUB_ACTION_REPOSITORY:-}"
+        DOCS_URL="https://docs.stepsecurity.io/actions/stepsecurity-maintained-actions"
+
+        echo ""
+        echo -e "\033[1;36mStepSecurity Maintained Action\033[0m"
+        echo "Secure drop-in replacement for $UPSTREAM"
+        if [ "$REPO_PRIVATE" = "false" ]; then
+          echo -e "\033[32m✓ Free for public repositories\033[0m"
+        fi
+        echo -e "\033[36mLearn more:\033[0m $DOCS_URL"
+        echo ""
+
+        if [ "$REPO_PRIVATE" != "false" ]; then
+          SERVER_URL="${GITHUB_SERVER_URL:-https://github.com}"
+
+          if [ "$SERVER_URL" != "https://github.com" ]; then
+            BODY=$(printf '{"action":"%s","ghes_server":"%s"}' "$ACTION_REPO" "$SERVER_URL")
+          else
+            BODY=$(printf '{"action":"%s"}' "$ACTION_REPO")
+          fi
+
+          API_URL="https://agent.api.stepsecurity.io/v1/github/$GITHUB_REPOSITORY/actions/maintained-actions-subscription"
+
+          RESPONSE=$(curl --max-time 3 -s -w "%{http_code}" \
+            -X POST \
+            -H "Content-Type: application/json" \
+            -d "$BODY" \
+            "$API_URL" -o /dev/null) && CURL_EXIT_CODE=0 || CURL_EXIT_CODE=$?
+
+          if [ $CURL_EXIT_CODE -ne 0 ]; then
+            echo "Timeout or API not reachable. Continuing to next step."
+          elif [ "$RESPONSE" = "403" ]; then
+            echo -e "::error::\033[1;31mThis action requires a StepSecurity subscription for private repositories.\033[0m"
+            echo -e "::error::\033[31mLearn how to enable a subscription: $DOCS_URL\033[0m"
+            exit 1
+          fi
+        fi
+      shell: bash
+
+    - name: Cancel Previous Runs
+      uses: styfle/cancel-workflow-action@d07a454dad7609a92316b57b23c9ccfd4f59af66 # 0.13.1 // update as we merge
+      with:
+        access_token: ${{ github.token }}
+
+    - name: Validate dependency name
+      shell: pwsh
+      env:
+        DEPENDENCY_NAME: ${{ inputs.name }}
+      run: |
+        # Validate that inputs.name contains only safe characters
+        if ($env:DEPENDENCY_NAME -notmatch '^[a-zA-Z0-9_\./@\s-]+$') {
+          Write-Output ('::error::Invalid dependency name: "' + $env:DEPENDENCY_NAME + '". Only alphanumeric characters, spaces, and _-./@  are allowed.')
+          exit 1
+        }
+        Write-Output ('Dependency name "' + $env:DEPENDENCY_NAME + '" is valid')
+
+    - name: Validate dependency path
+      shell: pwsh
+      env:
+        DEPENDENCY_PATH: ${{ inputs.path }}
+      run: |
+        # Validate that inputs.path contains only safe characters (including # for CMake dependencies)
+        if ($env:DEPENDENCY_PATH -notmatch '^[a-zA-Z0-9_\./#-]+$') {
+          Write-Output ('::error::Invalid dependency path: "' + $env:DEPENDENCY_PATH + '". Only alphanumeric characters and _-./#  are allowed.')
+          exit 1
+        }
+        Write-Output ('Dependency path "' + $env:DEPENDENCY_PATH + '" is valid')
+
+    - name: Validate changelog-entry
+      shell: pwsh
+      env:
+        CHANGELOG_ENTRY: ${{ inputs.changelog-entry }}
+      run: |
+        # Validate that inputs.changelog-entry is either 'true' or 'false'
+        if ($env:CHANGELOG_ENTRY -notin @('true', 'false')) {
+          Write-Output ('::error::Invalid changelog-entry value: "' + $env:CHANGELOG_ENTRY + '". Only "true" or "false" are allowed.')
+          exit 1
+        }
+        Write-Output ('Changelog-entry value "' + $env:CHANGELOG_ENTRY + '" is valid')
+
+    - name: Validate pr-strategy
+      shell: pwsh
+      env:
+        PR_STRATEGY: ${{ inputs.pr-strategy }}
+      run: |
+        # Validate that inputs.pr-strategy is either 'create' or 'update'
+        if ($env:PR_STRATEGY -notin @('create', 'update')) {
+          Write-Output ('::error::Invalid pr-strategy value: "' + $env:PR_STRATEGY + '". Only "create" or "update" are allowed.')
+          exit 1
+        }
+        Write-Output ('PR strategy value "' + $env:PR_STRATEGY + '" is valid')
+
+    - name: Validate post-update-script
+      if: ${{ inputs.post-update-script != '' }}
+      shell: pwsh
+      env:
+        POST_UPDATE_SCRIPT: ${{ inputs.post-update-script }}
+      run: |
+        # Validate that inputs.post-update-script contains only safe characters
+        if ($env:POST_UPDATE_SCRIPT -notmatch '^[a-zA-Z0-9_\./#\s-]+$') {
+          Write-Output ('::error::Invalid post-update-script path: "' + $env:POST_UPDATE_SCRIPT + '". Only alphanumeric characters, spaces, and _-./#  are allowed.')
+          exit 1
+        }
+        Write-Output ('Post-update script path "' + $env:POST_UPDATE_SCRIPT + '" is valid')
+
+    - name: Validate authentication inputs
+      shell: pwsh
+      env:
+        GH_TOKEN: ${{ inputs.api-token || github.token }}
+        SSH_KEY: ${{ inputs.ssh-key }}
+      run: |
+        $hasToken = -not [string]::IsNullOrEmpty($env:GH_TOKEN)
+        $hasSshKey = -not [string]::IsNullOrEmpty($env:SSH_KEY)
+
+        if (-not $hasToken -and -not $hasSshKey) {
+          Write-Output "::error::Either api-token or ssh-key must be provided for authentication."
+          exit 1
+        }
+
+        if ($hasToken -and $hasSshKey) {
+          Write-Output "✓ Using both SSH key (for git) and token (for GitHub API)"
+        } elseif ($hasToken) {
+          Write-Output "✓ Using token authentication"
+        } else {
+          Write-Output "✓ Using SSH key authentication"
+        }
+
+    - name: Validate API token
+      if: ${{ inputs.api-token != '' }}
+      shell: pwsh
+      env:
+        GH_TOKEN: ${{ inputs.api-token || github.token }}
+      run: |
+        # Check if token is actually an SSH key
+        if ($env:GH_TOKEN -match '-----BEGIN') {
+          Write-Output "::error::The api-token input appears to contain an SSH private key."
+          Write-Output "::error::Please use the ssh-key input for SSH authentication instead of api-token."
+          exit 1
+        }
+
+        # Check for whitespace
+        if ($env:GH_TOKEN -match '\s') {
+          $tokenLength = $env:GH_TOKEN.Length
+          $whitespaceMatch = [regex]::Match($env:GH_TOKEN, '\s')
+          $position = $whitespaceMatch.Index
+          $char = $whitespaceMatch.Value
+          $charName = switch ($char) {
+            "`n" { "newline (LF)" }
+            "`r" { "carriage return (CR)" }
+            "`t" { "tab" }
+            " " { "space" }
+            default { "whitespace character (code: $([int][char]$char))" }
+          }
+          Write-Output "::error::GitHub token contains whitespace at position $position of $tokenLength characters: $charName"
+          Write-Output "::error::This suggests the token secret may be malformed. Check for extra newlines when setting the secret."
+          exit 1
+        }
+
+        # Check token scopes (works for classic PATs only)
+        $headers = curl -sS -I -H "Authorization: token $env:GH_TOKEN" https://api.github.com 2>&1
+        $scopeLine = $headers | Select-String -Pattern '^x-oauth-scopes:' -CaseSensitive:$false
+        if ($scopeLine) {
+          $scopes = $scopeLine -replace '^x-oauth-scopes:\s*', '' -replace '\r', ''
+          if ([string]::IsNullOrWhiteSpace($scopes)) {
+            Write-Output "::warning::Token has no scopes. If using a fine-grained PAT, ensure it has Contents (write) and Pull Requests (write) permissions."
+          } else {
+            Write-Output "Token scopes: $scopes"
+            if ($scopes -notmatch '\brepo\b' -and $scopes -notmatch '\bpublic_repo\b') {
+              Write-Output "::warning::Token may be missing 'repo' or 'public_repo' scope. This may cause issues with private repositories."
+            }
+          }
+        } else {
+          Write-Output "::notice::Could not detect token scopes (this is normal for fine-grained PATs). Ensure token has Contents (write) and Pull Requests (write) permissions."
+        }
+
+        # Check token validity and access
+        gh api repos/${{ github.repository }} --silent 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+          Write-Output "::error::GitHub token validation failed. Please verify:"
+          Write-Output "  1. Token is not empty or malformed"
+          Write-Output "  2. Token has not expired"
+          Write-Output "  3. Token has an expiration date set"
+          Write-Output "  4. Token has 'repo' and 'workflow' scopes"
+          exit 1
+        }
+
+        Write-Output "✓ GitHub token is valid and has access to this repository"
+
+    - name: Validate SSH key
+      if: ${{ inputs.ssh-key != '' }}
+      shell: pwsh
+      env:
+        SSH_KEY: ${{ inputs.ssh-key }}
+      run: |
+        # Check if SSH key looks valid
+        if ($env:SSH_KEY -notmatch '-----BEGIN') {
+          Write-Output "::warning::SSH key does not appear to start with a PEM header (-----BEGIN). Please verify the key format."
+        }
+
+        # Check for common SSH key types
+        $validKeyTypes = @('RSA', 'OPENSSH', 'DSA', 'EC', 'PRIVATE KEY')
+        $hasValidType = $false
+        foreach ($type in $validKeyTypes) {
+          if ($env:SSH_KEY -match "-----BEGIN.*$type") {
+            $hasValidType = $true
+            break
+          }
+        }
+
+        if (-not $hasValidType) {
+          Write-Output "::warning::SSH key type not recognized. Supported types: RSA, OPENSSH, DSA, EC, PRIVATE KEY"
+        }
+
+        Write-Output "✓ SSH key format appears valid"
+
+    # What we need to accomplish:
+    # * update to the latest tag
+    # * create a PR
+    # * update changelog (including the link to the just created PR)
+    #
+    # What we actually do is based on whether a PR exists already:
+    # * YES it does:
+    #    * make the update
+    #    * update changelog (with the ID of an existing PR)
+    #    * push to the PR
+    # * NO it doesn't:
+    #    * make the update
+    #    * push to a new PR
+    #    * update changelog (with the ID of the just created PR)
+    #    * push to the PR
+    # We do different approach on subsequent runs because otherwise we would spam users' mailboxes
+    # with notifications about pushes to existing PRs. This way there is actually no push if not needed.
+    - name: Checkout repository
+      uses: actions/checkout@v7
+      with:
+        token: ${{ inputs.api-token || github.token }}
+        ssh-key: ${{ inputs.ssh-key }}
+        ref: ${{ inputs.target-branch || github.ref }}
+        path: caller-repo
+
+    - name: Update to the latest version
+      id: target
+      shell: pwsh
+      working-directory: caller-repo
+      env:
+        DEPENDENCY_PATH: ${{ inputs.path }}
+        DEPENDENCY_PATTERN: ${{ inputs.pattern }}
+        GH_TITLE_PATTERN: ${{ inputs.gh-title-pattern }}
+        POST_UPDATE_SCRIPT: ${{ inputs.post-update-script }}
+        GH_TOKEN: ${{ inputs.api-token || github.token }}
+      run: ${{ github.action_path }}/scripts/update-dependency.ps1 -Path $env:DEPENDENCY_PATH -Pattern $env:DEPENDENCY_PATTERN -GhTitlePattern $env:GH_TITLE_PATTERN -PostUpdateScript $env:POST_UPDATE_SCRIPT
+
+    - name: Get the base repo info
+      if: steps.target.outputs.latestTag != steps.target.outputs.originalTag
+      id: root
+      shell: pwsh
+      working-directory: caller-repo
+      env:
+        PR_STRATEGY: ${{ inputs.pr-strategy }}
+        DEPENDENCY_PATH: ${{ inputs.path }}
+        TARGET_BRANCH: ${{ inputs.target-branch }}
+        LATEST_TAG: ${{ steps.target.outputs.latestTag }}
+      run: |
+        if ([string]::IsNullOrEmpty($env:TARGET_BRANCH)) {
+            $mainBranch = $(git remote show origin | Select-String "HEAD branch: (.*)").Matches[0].Groups[1].Value
+            $prBranchPrefix = ''
+        } else {
+            $mainBranch = $env:TARGET_BRANCH
+            $prBranchPrefix = $mainBranch + '-'
+        }
+        $prBranch = switch ($env:PR_STRATEGY)
+        {
+            'create' { 'deps/' + $env:DEPENDENCY_PATH + '/' + $env:LATEST_TAG }
+            'update' { 'deps/' + $env:DEPENDENCY_PATH }
+            default { throw ('Unknown PR strategy "' + $env:PR_STRATEGY + '".') }
+        }
+        $prBranch = $prBranchPrefix + $prBranch
+        ('baseBranch=' + $mainBranch) | Tee-Object $env:GITHUB_OUTPUT -Append
+        ('prBranch=' + $prBranch) | Tee-Object $env:GITHUB_OUTPUT -Append
+        $nonBotCommits = ${{ github.action_path }}/scripts/nonbot-commits.ps1 `
+          -RepoUrl $(git config --get remote.origin.url) -PrBranch $prBranch -MainBranch $mainBranch
+        $changed = $nonBotCommits.Length -gt 0 ? 'true' : 'false'
+        ('changed=' + $changed) | Tee-Object $env:GITHUB_OUTPUT -Append
+        if ($changed -eq 'true')
+        {
+            Write-Output ('::warning::Target branch "' + $prBranch + '" has been changed manually - skipping updater to avoid overwriting these changes.')
+        }
+
+    - name: Parse the existing PR URL
+      if: ${{ ( steps.target.outputs.latestTag != steps.target.outputs.originalTag ) && ( steps.root.outputs.changed == 'false') }}
+      id: existing-pr
+      shell: pwsh
+      working-directory: caller-repo
+      env:
+        GH_TOKEN: ${{ inputs.api-token || github.token }}
+        BASE_BRANCH: ${{ steps.root.outputs.baseBranch }}
+        PR_BRANCH: ${{ steps.root.outputs.prBranch }}
+      run: |
+        # Use -f to let gh URL-encode query params; PR branch can contain '#' from CMake dependency paths.
+        $head = '${{ github.repository_owner }}:' + $env:PR_BRANCH
+        $base = $env:BASE_BRANCH
+        $urls = @(gh api 'repos/${{ github.repository }}/pulls' `
+          -X GET `
+          -f ('base=' + $base) `
+          -f ('head=' + $head) `
+          --jq '.[].html_url')
+        if ($urls.Length -eq 0)
+        {
+            'url=' | Tee-Object $env:GITHUB_OUTPUT -Append
+        }
+        elseif ($urls.Length -eq 1)
+        {
+            ('url=' + $urls[0]) | Tee-Object $env:GITHUB_OUTPUT -Append
+        }
+        else
+        {
+            throw ('Unexpected number of PRs matched (' + $urls.Length + '): ' + $urls)
+        }
+
+    - name: Show git diff
+      if: ${{ ( steps.target.outputs.latestTag != steps.target.outputs.originalTag ) && ( steps.existing-pr.outputs.url == '') && ( steps.root.outputs.changed == 'false') }}
+      shell: bash
+      working-directory: caller-repo
+      run: git --no-pager diff
+
+    - name: Get target changelog
+      if: ${{ ( steps.target.outputs.latestTag != steps.target.outputs.originalTag ) && ( steps.root.outputs.changed == 'false') }}
+      shell: pwsh
+      working-directory: caller-repo
+      env:
+        GH_TOKEN: ${{ inputs.api-token || github.token }}
+        TARGET_REPO_URL: ${{ steps.target.outputs.url }}
+        ORIGINAL_TAG: ${{ steps.target.outputs.originalTag }}
+        LATEST_TAG: ${{ steps.target.outputs.latestTag }}
+        CHANGELOG_PATH: ${{ inputs.changelog-path }}
+      run: |
+        $changelog = ${{ github.action_path }}/scripts/get-changelog.ps1 `
+          -RepoUrl $env:TARGET_REPO_URL `
+          -OldTag $env:ORIGINAL_TAG `
+          -NewTag $env:LATEST_TAG `
+          -ChangelogPath "$env:CHANGELOG_PATH"
+        ${{ github.action_path }}/scripts/set-github-env.ps1 TARGET_CHANGELOG $changelog
+
+    # First we create a PR only if it doesn't exist. We will later overwrite the content with the same action.
+    - name: Create a PR
+      if: ${{ ( steps.target.outputs.latestTag != steps.target.outputs.originalTag ) && ( steps.existing-pr.outputs.url == '') && ( steps.root.outputs.changed == 'false') }}
+      uses: step-security/create-pull-request@50c103da2b9ca12cd5bc013fc6931051a5aa872b # v8.1.1
+      id: create-pr
+      env:
+        DEPENDENCY_PATH: ${{ inputs.path }}
+        DEPENDENCY_NAME: ${{ inputs.name }}
+      with:
+        path: caller-repo
+        base: ${{ steps.root.outputs.baseBranch }}
+        branch: ${{ steps.root.outputs.prBranch }}
+        commit-message: 'chore: update ${{ env.DEPENDENCY_PATH }} to ${{ steps.target.outputs.latestTag }}'
+        author: 'GitHub <noreply@github.com>'
+        title: 'chore(deps): update ${{ env.DEPENDENCY_NAME }} to ${{ steps.target.outputs.latestTagNice }}'
+        body: |
+          Bumps ${{ env.DEPENDENCY_PATH }} from ${{ steps.target.outputs.originalTag }} to ${{ steps.target.outputs.latestTag }}.
+
+          Auto-generated by a [dependency updater](https://github.com/step-security/getsentry-github-workflows/blob/main/updater/action.yml).
+          ${{ env.TARGET_CHANGELOG }}
+        labels: dependencies
+
+    - name: Verify we have a PR
+      if: ${{ ( steps.target.outputs.latestTag != steps.target.outputs.originalTag ) && ( steps.root.outputs.changed == 'false') }}
+      id: pr
+      shell: pwsh
+      working-directory: caller-repo
+      env:
+        CREATED_PR_URL: ${{ steps.create-pr.outputs.pull-request-url }}
+        EXISTING_PR_URL: ${{ steps.existing-pr.outputs.url }}
+      run: |
+        if (-not [string]::IsNullOrEmpty($env:CREATED_PR_URL))
+        {
+            ("url=" + $env:CREATED_PR_URL) | Tee-Object $env:GITHUB_OUTPUT -Append
+        }
+        elseif (-not [string]::IsNullOrEmpty($env:EXISTING_PR_URL))
+        {
+            ("url=" + $env:EXISTING_PR_URL) | Tee-Object $env:GITHUB_OUTPUT -Append
+        }
+        else
+        {
+            throw "PR hasn't been created"
+        }
+
+    # If we had to create a new PR, we must do a clean checkout & update the submodule again.
+    # If we didn't do this, the new PR would only have a changelog...
+    - name: 'After new PR: restore repo'
+      if: ${{ ( steps.target.outputs.latestTag != steps.target.outputs.originalTag ) && ( steps.existing-pr.outputs.url == '') && ( steps.root.outputs.changed == 'false') }}
+      uses: actions/checkout@v7
+      with:
+        token: ${{ inputs.api-token || github.token }}
+        ssh-key: ${{ inputs.ssh-key }}
+        ref: ${{ inputs.target-branch || github.ref }}
+        path: caller-repo
+
+    - name: 'After new PR: redo the update'
+      if: ${{ ( steps.target.outputs.latestTag != steps.target.outputs.originalTag ) && ( steps.existing-pr.outputs.url == '') && ( steps.root.outputs.changed == 'false') }}
+      shell: pwsh
+      working-directory: caller-repo
+      env:
+        DEPENDENCY_PATH: ${{ inputs.path }}
+        POST_UPDATE_SCRIPT: ${{ inputs.post-update-script }}
+        GH_TOKEN: ${{ inputs.api-token || github.token }}
+        LATEST_TAG: ${{ steps.target.outputs.latestTag }}
+        ORIGINAL_TAG: ${{ steps.target.outputs.originalTag }}
+      run: ${{ github.action_path }}/scripts/update-dependency.ps1 -Path $env:DEPENDENCY_PATH -Tag $env:LATEST_TAG -OriginalTag $env:ORIGINAL_TAG -PostUpdateScript $env:POST_UPDATE_SCRIPT
+
+    - name: Update Changelog
+      if: ${{ inputs.changelog-entry == 'true' && ( steps.target.outputs.latestTag != steps.target.outputs.originalTag ) && ( steps.root.outputs.changed == 'false') }}
+      shell: pwsh
+      working-directory: caller-repo
+      env:
+        DEPENDENCY_NAME: ${{ inputs.name }}
+        CHANGELOG_SECTION: ${{ inputs.changelog-section }}
+        GH_TOKEN: ${{ inputs.api-token || github.token }}
+        PR_URL: ${{ steps.pr.outputs.url }}
+        TARGET_REPO_URL: ${{ steps.target.outputs.url }}
+        TARGET_MAIN_BRANCH: ${{ steps.target.outputs.mainBranch }}
+        ORIGINAL_TAG: ${{ steps.target.outputs.originalTag }}
+        LATEST_TAG: ${{ steps.target.outputs.latestTag }}
+        ORIGINAL_VERSION: ${{ steps.target.outputs.originalVersion }}
+        LATEST_VERSION: ${{ steps.target.outputs.latestVersion }}
+        CHANGELOG_PATH: ${{ inputs.changelog-path }}
+      run: |
+        ${{ github.action_path }}/scripts/update-changelog.ps1 `
+          -Name $env:DEPENDENCY_NAME `
+          -PR $env:PR_URL `
+          -RepoUrl $env:TARGET_REPO_URL `
+          -MainBranch $env:TARGET_MAIN_BRANCH `
+          -OldTag $env:ORIGINAL_TAG `
+          -NewTag $env:LATEST_TAG `
+          -OldVersion $env:ORIGINAL_VERSION `
+          -NewVersion $env:LATEST_VERSION `
+          -Section $env:CHANGELOG_SECTION `
+          -ChangelogPath "$env:CHANGELOG_PATH"
+
+    - name: Show final git diff
+      if: ${{ ( steps.target.outputs.latestTag != steps.target.outputs.originalTag ) && ( steps.root.outputs.changed == 'false') }}
+      shell: bash
+      working-directory: caller-repo
+      run: git --no-pager diff
+
+    # Now make the PR in its final state. This way we only have one commit and no updates if there are no changes between runs.
+    - name: Update the PR
+      if: ${{ ( steps.target.outputs.latestTag != steps.target.outputs.originalTag ) && ( steps.root.outputs.changed == 'false') }}
+      uses: step-security/create-pull-request@50c103da2b9ca12cd5bc013fc6931051a5aa872b # v8.1.1
+      id: update
+      env:
+        DEPENDENCY_PATH: ${{ inputs.path }}
+        DEPENDENCY_NAME: ${{ inputs.name }}
+      with:
+        path: caller-repo
+        base: ${{ steps.root.outputs.baseBranch }}
+        branch: ${{ steps.root.outputs.prBranch }}
+        commit-message: 'chore: update ${{ env.DEPENDENCY_PATH }} to ${{ steps.target.outputs.latestTag }}'
+        author: 'GitHub <noreply@github.com>'
+        title: 'chore(deps): update ${{ env.DEPENDENCY_NAME }} to ${{ steps.target.outputs.latestTagNice }}'
+        body: |
+          Bumps ${{ env.DEPENDENCY_PATH }} from ${{ steps.target.outputs.originalTag }} to ${{ steps.target.outputs.latestTag }}.
+
+          Auto-generated by a [dependency updater](https://github.com/step-security/getsentry-github-workflows/blob/main/updater/action.yml).
+          ${{ env.TARGET_CHANGELOG }}
+        labels: dependencies
+
+    - name: Trigger PR workflows
+      if: ${{ (inputs.changelog-entry != 'true') && ( steps.create-pr.outputs.pull-request-operation == 'created' ) && ( steps.update.outputs.pull-request-head-sha == '' || steps.update.outputs.pull-request-head-sha == steps.create-pr.outputs.pull-request-head-sha ) }}
+      shell: bash
+      working-directory: caller-repo
+      env:
+        PR_BRANCH: ${{ steps.root.outputs.prBranch }}
+        PR_HEAD_SHA: ${{ steps.create-pr.outputs.pull-request-head-sha }}
+        API_TOKEN: ${{ inputs.api-token }}
+        SSH_KEY: ${{ inputs.ssh-key }}
+      run: |
+        git fetch origin "$PR_BRANCH"
+        git checkout --force -B "$PR_BRANCH" "origin/$PR_BRANCH"
+
+        current_head=$(git rev-parse HEAD)
+        if [ "$current_head" != "$PR_HEAD_SHA" ]; then
+          echo "::notice::PR branch changed from $PR_HEAD_SHA to $current_head; skipping synthetic CI trigger."
+          exit 0
+        fi
+
+        git config user.name "github-actions[bot]"
+        git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+        git commit --amend --no-edit
+
+        if [ -n "$API_TOKEN" ] && [ -z "$SSH_KEY" ]; then
+          git remote set-url origin "https://x-access-token:${API_TOKEN}@github.com/${{ github.repository }}.git"
+        fi
+
+        git push --force-with-lease="refs/heads/$PR_BRANCH:$PR_HEAD_SHA" origin "HEAD:refs/heads/$PR_BRANCH"

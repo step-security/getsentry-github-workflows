@@ -1,1 +1,37 @@
-# getsentry-github-workflows
+[![StepSecurity Maintained Action](https://raw.githubusercontent.com/step-security/maintained-actions-assets/main/assets/maintained-action-banner.png)](https://docs.stepsecurity.io/actions/stepsecurity-maintained-actions)
+
+# GitHub Workflows
+
+This repository contains composite actions and scripts to be used with GitHub Actions.
+
+## Composite Actions
+
+### Updater
+
+Dependency updater - updates dependencies to the latest published git tag and creates/updates PRs.
+
+**[📖 View full documentation →](updater/README.md)**
+
+### Danger
+
+Runs DangerJS on Pull Requests with a pre-configured set of rules.
+
+**[📖 View full documentation →](danger/README.md)**
+
+### Validate PR
+
+Validates non-maintainer PRs against contribution guidelines and enforces draft status.
+
+**[📖 View full documentation →](validate-pr/README.md)**
+
+### Skip CI
+
+Tells whether a push to a pull request only changes files that need no CI, such as Markdown, so expensive jobs can be skipped.
+
+**[📖 View full documentation →](skip-ci/README.md)**
+
+### PR Classifiers
+
+Classifies a pull request with the internal classifiers action and labels it, without checking out or running the pull request's code.
+
+**[📖 View full documentation →](pr-classifiers/README.md)**
