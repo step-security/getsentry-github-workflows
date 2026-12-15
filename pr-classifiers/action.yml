@@ -105,7 +105,7 @@ runs:
     # commits itself, into an isolated bare repository.
     - name: Get a token for the classifiers repository
       id: app
-      uses: actions/create-github-app-token@v3
+      uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
       with:
         client-id: ${{ inputs.app-client-id }}
         private-key: ${{ inputs.app-private-key }}
@@ -114,7 +114,7 @@ runs:
         permission-contents: read
 
     - name: Fetch the classifiers
-      uses: actions/checkout@v7
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         repository: getsentry/classifiers
         ref: ${{ inputs.classifiers-ref }}
@@ -140,7 +140,7 @@ runs:
 
     - name: Upload the result
       if: ${{ always() && inputs.upload-result == 'true' }}
-      uses: actions/upload-artifact@v7
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: pr-classifiers-${{ github.event.pull_request.number }}
         path: pr-classifiers-result.json

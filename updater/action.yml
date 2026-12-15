@@ -309,7 +309,7 @@ runs:
     # We do different approach on subsequent runs because otherwise we would spam users' mailboxes
     # with notifications about pushes to existing PRs. This way there is actually no push if not needed.
     - name: Checkout repository
-      uses: actions/checkout@v7
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         token: ${{ inputs.api-token || github.token }}
         ssh-key: ${{ inputs.ssh-key }}
@@ -467,7 +467,7 @@ runs:
     # If we didn't do this, the new PR would only have a changelog...
     - name: 'After new PR: restore repo'
       if: ${{ ( steps.target.outputs.latestTag != steps.target.outputs.originalTag ) && ( steps.existing-pr.outputs.url == '') && ( steps.root.outputs.changed == 'false') }}
-      uses: actions/checkout@v7
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         token: ${{ inputs.api-token || github.token }}
         ssh-key: ${{ inputs.ssh-key }}
