@@ -1,7 +1,7 @@
 Set-StrictMode -Version latest
 
 Describe 'nonbot-commits' {
-    Context 'Repo <_>' -ForEach @('https://github.com/getsentry/github-workflows', 'git@github.com:getsentry/github-workflows.git') {
+    Context 'Repo <_>' -ForEach @('https://github.com/step-security/getsentry-github-workflows', 'git@github.com:step-security/getsentry-github-workflows.git') {
         BeforeEach {
             $repoUrl = $_
             function NonBotCommits([Parameter(Mandatory = $true)][string] $branch)
@@ -31,7 +31,7 @@ Describe 'nonbot-commits' {
 
         It 'non-empty-if-changed' {
             $commits = NonBotCommits 'test/nonbot-commits'
-            $commits | Should -Be '0b7d9cc test: keep this branch'
+            $commits | Should -Be '57278f8 test: keep this branch'
         }
     }
 }

@@ -3,6 +3,11 @@ name: Workflow Tests
 
 on:
   push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
 
 permissions:
   contents: write
@@ -29,8 +34,8 @@ jobs:
           name: WORKFLOW-TEST-DEPENDENCY-DO-NOT-MERGE
           pattern: '^2\.0\.'
           pr-strategy: update
-          target-branch: release
           changelog-entry: 'false'
+          target-branch: main
           api-token: ${{ github.token }}
 
       - name: Validate PR creation outputs
@@ -49,8 +54,8 @@ jobs:
           Write-Host "PR URL: '$env:PR_URL'"
           Write-Host "PR Branch: '$env:PR_BRANCH'"
 
-          # Validate base branch is release
-          $env:BASE_BRANCH | Should -Be "release"
+          # Validate base branch is main
+          $env:BASE_BRANCH | Should -Be "main"
 
           # Validate original tag is expected test value
           $env:ORIGINAL_TAG | Should -Be "2.0.0"
@@ -62,7 +67,7 @@ jobs:
           $env:PR_URL | Should -Match "^https://github\.com/step-security/getsentry-github-workflows/pull/[0-9]+$"
 
           # Validate PR branch format
-          $env:PR_BRANCH | Should -Be "release-deps/updater/tests/sentry-cli.properties"
+          $env:PR_BRANCH | Should -Be "main-deps/updater/tests/sentry-cli.properties"
 
           Write-Host "✅ PR creation scenario validation passed!"
 
@@ -140,6 +145,7 @@ jobs:
           path: updater/tests/workflow-args.sh
           name: Workflow args test script
           pattern: '.*'
+          target-branch: main
           api-token: ${{ github.token }}
 
       - name: Validate no-changes outputs
